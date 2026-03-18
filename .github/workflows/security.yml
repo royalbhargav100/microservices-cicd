@@ -1,0 +1,89 @@
+name: Security Scanning
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'   # Every Monday at 2 AM UTC
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  # ── Trivy scan all Docker images ─────────────────────────
+  trivy-scan:
+    name: Trivy Container Scan — ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [user-service, order-service, product-service]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image for scanning
+        working-directory: services/${{ matrix.service }}
+        run: docker build -t scan-target:${{ matrix.service }} .
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: scan-target:${{ matrix.service }}
+          format: 'sarif'
+          output: trivy-${{ matrix.service }}.sarif
+          severity: 'CRITICAL,HIGH,MEDIUM'
+          exit-code: '0'   # Don't fail build, just report
+
+      - name: Upload Trivy SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+          category: trivy-${{ matrix.service }}
+
+  # ── Secret scanning ───────────────────────────────────────
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── Dependency audit ──────────────────────────────────────
+  npm-audit:
+    name: NPM Audit — ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [user-service, order-service, product-service]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install and audit
+        working-directory: services/${{ matrix.service }}
+        run: |
+          npm ci
+          npm audit --audit-level=high || true
+
+  # ── Terraform security scan ───────────────────────────────
+  tfsec:
+    name: Terraform Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1.0.0
+        with:
+          working_directory: terraform
+          soft_fail: true

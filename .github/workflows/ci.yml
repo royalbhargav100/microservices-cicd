@@ -1,0 +1,77 @@
+name: CI Pipeline - Build & Test
+
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'release/**']
+  pull_request:
+    branches: [main, develop]
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  PROJECT_NAME: microservices
+
+jobs:
+  # ─────────────────────────────────────────────
+  # Detect which services changed
+  # ─────────────────────────────────────────────
+  detect-changes:
+    name: Detect Changed Services
+    runs-on: ubuntu-latest
+    outputs:
+      user-service: ${{ steps.filter.outputs.user-service }}
+      order-service: ${{ steps.filter.outputs.order-service }}
+      product-service: ${{ steps.filter.outputs.product-service }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect changes
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            user-service:
+              - 'services/user-service/**'
+            order-service:
+              - 'services/order-service/**'
+            product-service:
+              - 'services/product-service/**'
+
+  # ─────────────────────────────────────────────
+  # CI for User Service
+  # ─────────────────────────────────────────────
+  ci-user-service:
+    name: CI - User Service
+    needs: detect-changes
+    if: needs.detect-changes.outputs.user-service == 'true' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/reusable-ci.yml
+    with:
+      service-name: user-service
+      service-port: 3001
+    secrets: inherit
+
+  # ─────────────────────────────────────────────
+  # CI for Order Service
+  # ─────────────────────────────────────────────
+  ci-order-service:
+    name: CI - Order Service
+    needs: detect-changes
+    if: needs.detect-changes.outputs.order-service == 'true' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/reusable-ci.yml
+    with:
+      service-name: order-service
+      service-port: 3002
+    secrets: inherit
+
+  # ─────────────────────────────────────────────
+  # CI for Product Service
+  # ─────────────────────────────────────────────
+  ci-product-service:
+    name: CI - Product Service
+    needs: detect-changes
+    if: needs.detect-changes.outputs.product-service == 'true' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/reusable-ci.yml
+    with:
+      service-name: product-service
+      service-port: 3003
+    secrets: inherit

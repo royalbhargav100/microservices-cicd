@@ -1,0 +1,284 @@
+name: CD Pipeline - Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI Pipeline - Build & Test"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      service-name:
+        description: 'Service to deploy (leave empty for all)'
+        required: false
+        default: 'all'
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options: [dev, staging, prod]
+      image-tag:
+        description: 'Image tag to deploy'
+        required: false
+        default: 'latest'
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  PROJECT_NAME: microservices
+
+jobs:
+  # ─────────────────────────────────────────────
+  # STAGE 1: Deploy to Dev (automatic)
+  # ─────────────────────────────────────────────
+  deploy-dev:
+    name: 🚀 Deploy to Dev
+    runs-on: ubuntu-latest
+    environment: dev
+    if: github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for Dev
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ env.PROJECT_NAME }}-cluster-dev \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: '3.13.0'
+
+      - name: Set image tag
+        id: tag
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | head -c 8)
+          echo "tag=main-${SHORT_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Deploy all services to Dev
+        run: |
+          SERVICES=("user-service:3001" "order-service:3002" "product-service:3003")
+          for entry in "${SERVICES[@]}"; do
+            SERVICE="${entry%%:*}"
+            PORT="${entry##*:}"
+            echo "📦 Deploying ${SERVICE} to dev..."
+            helm upgrade --install ${SERVICE} ./helm/microservice-chart \
+              --namespace dev \
+              --create-namespace \
+              --set image.repository=${{ env.ECR_REGISTRY }}/${{ env.PROJECT_NAME }}/${SERVICE} \
+              --set image.tag=${{ steps.tag.outputs.tag }} \
+              --set service.targetPort=${PORT} \
+              --set environment=dev \
+              --set replicaCount=1 \
+              --set autoscaling.minReplicas=1 \
+              --set autoscaling.maxReplicas=3 \
+              --values k8s/overlays/dev/${SERVICE}-values.yaml \
+              --wait \
+              --timeout 5m
+            echo "✅ ${SERVICE} deployed to dev"
+          done
+
+      # ── Smoke Tests ────────────────────────────────────
+      - name: Run smoke tests on Dev
+        run: |
+          echo "Running smoke tests..."
+          bash scripts/smoke-test.sh dev
+
+  # ─────────────────────────────────────────────
+  # STAGE 2: Promote to Staging (auto after dev)
+  # ─────────────────────────────────────────────
+  deploy-staging:
+    name: 🔵 Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    needs: deploy-dev
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for Staging
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ env.PROJECT_NAME }}-cluster-staging \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: '3.13.0'
+
+      - name: Set image tag
+        id: tag
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | head -c 8)
+          echo "tag=main-${SHORT_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Deploy all services to Staging
+        run: |
+          SERVICES=("user-service:3001" "order-service:3002" "product-service:3003")
+          for entry in "${SERVICES[@]}"; do
+            SERVICE="${entry%%:*}"
+            PORT="${entry##*:}"
+            echo "📦 Deploying ${SERVICE} to staging..."
+            helm upgrade --install ${SERVICE} ./helm/microservice-chart \
+              --namespace staging \
+              --create-namespace \
+              --set image.repository=${{ env.ECR_REGISTRY }}/${{ env.PROJECT_NAME }}/${SERVICE} \
+              --set image.tag=${{ steps.tag.outputs.tag }} \
+              --set service.targetPort=${PORT} \
+              --set environment=staging \
+              --values k8s/overlays/staging/${SERVICE}-values.yaml \
+              --wait \
+              --timeout 5m
+            echo "✅ ${SERVICE} deployed to staging"
+          done
+
+      - name: Run Advanced Tests on Staging
+        run: |
+          echo "Running integration tests..."
+          bash scripts/integration-test.sh staging
+          echo "Running API tests..."
+          bash scripts/api-test.sh staging
+
+  # ─────────────────────────────────────────────
+  # STAGE 3: Production (manual approval required)
+  # ─────────────────────────────────────────────
+  deploy-prod:
+    name: 🟢 Deploy to Production
+    runs-on: ubuntu-latest
+    environment: prod          # GitHub environment with required reviewers
+    needs: deploy-staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for Production
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ env.PROJECT_NAME }}-cluster-prod \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: '3.13.0'
+
+      - name: Set image tag
+        id: tag
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | head -c 8)
+          echo "tag=main-${SHORT_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Deploy to Production (Canary - 20% traffic)
+        run: |
+          SERVICES=("user-service:3001" "order-service:3002" "product-service:3003")
+          for entry in "${SERVICES[@]}"; do
+            SERVICE="${entry%%:*}"
+            PORT="${entry##*:}"
+            echo "🐦 Deploying ${SERVICE} canary to production..."
+            helm upgrade --install ${SERVICE}-canary ./helm/microservice-chart \
+              --namespace prod \
+              --create-namespace \
+              --set image.repository=${{ env.ECR_REGISTRY }}/${{ env.PROJECT_NAME }}/${SERVICE} \
+              --set image.tag=${{ steps.tag.outputs.tag }} \
+              --set service.targetPort=${PORT} \
+              --set environment=prod \
+              --set replicaCount=1 \
+              --values k8s/overlays/prod/${SERVICE}-values.yaml \
+              --wait \
+              --timeout 5m
+            echo "✅ ${SERVICE} canary running"
+          done
+
+      - name: Monitor canary for 5 minutes
+        run: |
+          echo "Monitoring canary deployment..."
+          sleep 300
+          bash scripts/check-metrics.sh prod
+
+      - name: Promote canary to full production
+        run: |
+          SERVICES=("user-service:3001" "order-service:3002" "product-service:3003")
+          for entry in "${SERVICES[@]}"; do
+            SERVICE="${entry%%:*}"
+            PORT="${entry##*:}"
+            echo "🚀 Full rollout: ${SERVICE} to production..."
+            helm upgrade --install ${SERVICE} ./helm/microservice-chart \
+              --namespace prod \
+              --set image.repository=${{ env.ECR_REGISTRY }}/${{ env.PROJECT_NAME }}/${SERVICE} \
+              --set image.tag=${{ steps.tag.outputs.tag }} \
+              --set service.targetPort=${PORT} \
+              --set environment=prod \
+              --values k8s/overlays/prod/${SERVICE}-values.yaml \
+              --wait \
+              --timeout 10m
+
+            # Remove canary release
+            helm uninstall ${SERVICE}-canary --namespace prod || true
+            echo "✅ ${SERVICE} fully deployed to production"
+          done
+
+      - name: Tag production image
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | head -c 8)
+          for SERVICE in user-service order-service product-service; do
+            aws ecr batch-get-image \
+              --repository-name ${{ env.PROJECT_NAME }}/${SERVICE} \
+              --image-ids imageTag=main-${SHORT_SHA} \
+              --output json | \
+              jq -r '.images[].imageManifest' | \
+              aws ecr put-image \
+                --repository-name ${{ env.PROJECT_NAME }}/${SERVICE} \
+                --image-tag prod-${SHORT_SHA} \
+                --image-manifest -
+          done
+
+  # ─────────────────────────────────────────────
+  # Rollback job (manual trigger)
+  # ─────────────────────────────────────────────
+  rollback:
+    name: ⏪ Rollback Production
+    runs-on: ubuntu-latest
+    environment: prod
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'rollback'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Rollback all services
+        run: |
+          aws eks update-kubeconfig --name ${{ env.PROJECT_NAME }}-cluster-prod --region ${{ env.AWS_REGION }}
+          for SERVICE in user-service order-service product-service; do
+            helm rollback ${SERVICE} --namespace prod
+            echo "⏪ Rolled back ${SERVICE}"
+          done

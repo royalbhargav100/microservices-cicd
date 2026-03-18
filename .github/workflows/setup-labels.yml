@@ -1,0 +1,56 @@
+name: Setup Repository Labels
+
+on:
+  workflow_dispatch:   # Run manually once after repo creation
+
+jobs:
+  create-labels:
+    name: Create Labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const labels = [
+              // Services
+              { name: 'user-service',    color: '0075ca', description: 'User service changes' },
+              { name: 'order-service',   color: 'e4e669', description: 'Order service changes' },
+              { name: 'product-service', color: 'd93f0b', description: 'Product service changes' },
+              // Type
+              { name: 'bug',             color: 'd73a4a', description: 'Something is broken' },
+              { name: 'enhancement',     color: 'a2eeef', description: 'New feature or improvement' },
+              { name: 'documentation',   color: '0075ca', description: 'Docs update' },
+              { name: 'dependencies',    color: '0366d6', description: 'Dependency updates' },
+              // Infra
+              { name: 'terraform',       color: '5319e7', description: 'Infrastructure change' },
+              { name: 'kubernetes',      color: '006b75', description: 'Kubernetes / Helm change' },
+              { name: 'ci-cd',           color: 'f9d0c4', description: 'Pipeline change' },
+              // Status
+              { name: 'ready-for-review',color: '0e8a16', description: 'Ready for code review' },
+              { name: 'wip',             color: 'fbca04', description: 'Work in progress' },
+              { name: 'blocked',         color: 'b60205', description: 'Blocked, needs discussion' },
+              // Priority
+              { name: 'priority:high',   color: 'b60205', description: 'High priority' },
+              { name: 'priority:medium', color: 'fbca04', description: 'Medium priority' },
+              { name: 'priority:low',    color: '0e8a16', description: 'Low priority' },
+            ];
+
+            for (const label of labels) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: label.name,
+                  color: label.color,
+                  description: label.description,
+                });
+                console.log(`✅ Created: ${label.name}`);
+              } catch (e) {
+                if (e.status === 422) {
+                  console.log(`⚠️  Already exists: ${label.name}`);
+                } else {
+                  console.error(`❌ Failed: ${label.name} — ${e.message}`);
+                }
+              }
+            }

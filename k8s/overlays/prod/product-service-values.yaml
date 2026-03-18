@@ -1,0 +1,13 @@
+replicaCount: 3
+service:
+  targetPort: 3003
+environment: prod
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+configMap:
+  enabled: true
+  data:
+    NODE_ENV: "prod"
+    PORT: "3003"

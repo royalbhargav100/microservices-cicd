@@ -1,0 +1,23 @@
+# CODEOWNERS
+# Each line: path → GitHub username(s) who must review PRs touching that path
+
+# Global fallback — repo owners review everything
+*                               @your-org/devops-team
+
+# Microservices — service owners
+/services/user-service/         @your-org/backend-team
+/services/order-service/        @your-org/backend-team
+/services/product-service/      @your-org/backend-team
+
+# Infrastructure — infra team must review all Terraform changes
+/terraform/                     @your-org/infra-team
+
+# CI/CD pipelines — DevOps team reviews all pipeline changes
+/.github/workflows/             @your-org/devops-team
+
+# Helm charts — DevOps team reviews chart changes
+/helm/                          @your-org/devops-team
+/k8s/                           @your-org/devops-team
+
+# README and docs
+/README.md                      @your-org/devops-team

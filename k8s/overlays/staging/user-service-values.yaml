@@ -1,0 +1,13 @@
+replicaCount: 2
+service:
+  targetPort: 3001
+environment: staging
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+configMap:
+  enabled: true
+  data:
+    NODE_ENV: "staging"
+    PORT: "3001"
